@@ -172,7 +172,7 @@ import {
 } from "./desktopQuitIntent";
 import {
   makeRunningChatsQuitGuard,
-  parseQuitConfirmationReference,
+  parseQuitConfirmationRequest,
   shouldPromptForRunningChatsBeforeQuit,
 } from "./runningChatsQuitGuard";
 import { installShutdownSignalHandlers } from "./shutdownSignals";
@@ -5191,7 +5191,7 @@ function hideDesktopWindowForImmediateQuit(): void {
     if (process.platform === "win32") {
       window.setSkipTaskbar(true);
     }
-    window.hide();
+    hideMainWindow(window);
   } catch (error: unknown) {
     writeDesktopLogHeader(`hide window for quit failed message=${formatErrorMessage(error)}`);
   }
@@ -5274,34 +5274,27 @@ function isMainRendererIpc(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
 }
 
 /**
- * Hides the main window for a close. A window that owns a macOS fullscreen Space
- * must leave it first: orderOut under the Space leaves it black and unreachable.
+ * Hides the main window. A window that owns a macOS fullscreen Space must leave
+ * it first: orderOut under the Space leaves it black and unreachable. The timer
+ * covers a transition that never reports its end, so ⌘W always hides.
  */
-function hideMainWindowForClose(window: BrowserWindow): void {
-  if (window.isFullScreen()) {
-    window.once("leave-full-screen", () => {
-      if (!window.isDestroyed()) window.hide();
-    });
-    window.setFullScreen(false);
+function hideMainWindow(window: BrowserWindow): void {
+  if (!window.isFullScreen()) {
+    if (window.isSimpleFullScreen()) {
+      window.setSimpleFullScreen(false);
+    }
+    window.hide();
     return;
   }
-  if (window.isSimpleFullScreen()) {
-    window.setSimpleFullScreen(false);
-  }
-  window.hide();
-}
-
-/** Brings a hidden or minimized window up for a quit question the page is showing. */
-function revealMainWindowForQuitQuestion(): void {
-  const window = mainWindow;
-  if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
-  if (process.platform === "darwin") {
-    app.show();
-    app.focus({ steal: true });
-  }
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
+  let hidden = false;
+  const hide = (): void => {
+    if (hidden || window.isDestroyed()) return;
+    hidden = true;
+    window.hide();
+  };
+  window.once("leave-full-screen", hide);
+  setTimeout(hide, 1000).unref();
+  window.setFullScreen(false);
 }
 
 async function confirmRunningChatsThenQuit(reason: string): Promise<void> {
@@ -5513,9 +5506,9 @@ function registerIpcHandlers(): void {
   ipcMain.removeAllListeners(IPC.quitConfirmationReveal);
   ipcMain.on(IPC.quitConfirmationReveal, (event, payload: unknown) => {
     if (!isMainRendererIpc(event)) return;
-    const reference = parseQuitConfirmationReference(payload);
+    const reference = parseQuitConfirmationRequest(payload);
     if (!reference || !runningChatsQuitGuard.isPendingRequest(reference.requestId)) return;
-    revealMainWindowForQuitQuestion();
+    focusMainWindow({ stealAppFocus: true });
   });
 
   ipcMain.removeHandler(IPC.setMenuShortcuts);
@@ -6281,7 +6274,7 @@ function createWindow(): BrowserWindow {
     ) {
       event.preventDefault();
       runningChatsQuitGuard.cancelPending();
-      hideMainWindowForClose(window);
+      hideMainWindow(window);
       return;
     }
 

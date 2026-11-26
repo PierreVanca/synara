@@ -813,10 +813,13 @@ export interface DesktopWindowState {
   isFullscreen: boolean;
 }
 
-/** Main → renderer: ask whether quit should proceed while chats are running. */
-export interface DesktopQuitConfirmationRequest {
+/** A reference to one open quit question. */
+export interface DesktopQuitConfirmationReference {
   readonly requestId: string;
 }
+
+/** Main → renderer: ask whether quit should proceed while chats are running. */
+export type DesktopQuitConfirmationRequest = DesktopQuitConfirmationReference;
 
 /**
  * Renderer → main: first ack that the page is showing the question, then the
@@ -833,11 +836,6 @@ export type DesktopQuitConfirmationResponse =
       readonly phase: "decision";
       readonly allow: boolean;
     };
-
-/** A reference to one open quit question. */
-export interface DesktopQuitConfirmationReference {
-  readonly requestId: string;
-}
 
 /** Main → renderer: a quit question the app stopped waiting on, so the page takes it down. */
 export type DesktopQuitConfirmationWithdrawal = DesktopQuitConfirmationReference;

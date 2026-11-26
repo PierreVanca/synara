@@ -1,8 +1,9 @@
 // FILE: RunningChatsQuitDialog.tsx
-// Purpose: Confirms desktop quit, including when no chats are running.
+// Purpose: Confirms a desktop quit while chats are running, and lets the person
+//          stop being asked.
 // Layer: Root web overlay
 // Depends on: Base UI alert-dialog primitives, the ⌘P palette surface, the shared running spinner,
-// and the persisted "resume chats after quit" app setting.
+// and the persisted quit app settings.
 
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
 import { useId } from "react";

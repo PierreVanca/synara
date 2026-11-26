@@ -4,7 +4,6 @@
 // Depends on: Quit confirmation IPC payloads from the renderer.
 
 import type {
-  DesktopQuitConfirmationReference,
   DesktopQuitConfirmationRequest,
   DesktopQuitConfirmationResponse,
 } from "@synara/contracts";
@@ -59,20 +58,6 @@ export function parseQuitConfirmationResponse(
     };
   }
   return null;
-}
-
-/** A reference the page can match to the question it is showing. */
-export function parseQuitConfirmationReference(
-  payload: unknown,
-): DesktopQuitConfirmationReference | null {
-  if (payload == null || typeof payload !== "object") {
-    return null;
-  }
-  const requestId = (payload as { readonly requestId?: unknown }).requestId;
-  if (typeof requestId !== "string" || requestId.trim().length === 0) {
-    return null;
-  }
-  return { requestId };
 }
 
 export interface RunningChatsQuitGuard {
@@ -185,14 +170,14 @@ export function makeRunningChatsQuitGuard(
       if (!current) {
         return false;
       }
-      armRepeat(current);
       if (!current.waitingForDecision) {
         // The page has not acked yet. Ask it as soon as it does, and let the
-        // repeat deadline above decide if it never does.
+        // ack deadline decide if it never does.
         current.repeatArmed = true;
         current.notifyRepeat = notify;
         return true;
       }
+      armRepeat(current);
       try {
         notify(current.requestId);
       } catch {
@@ -215,9 +200,13 @@ export function makeRunningChatsQuitGuard(
       }
       pending.waitingForDecision = true;
       if (pending.repeatArmed) {
+        // The page shows the question now: give it the repeat and the deadline
+        // that force-quits if it cannot answer.
         pending.repeatArmed = false;
+        const current = pending;
+        armRepeat(current);
         try {
-          pending.notifyRepeat?.(pending.requestId);
+          current.notifyRepeat?.(current.requestId);
         } catch {
           finish(true);
         }

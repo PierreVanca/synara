@@ -12,7 +12,6 @@ import type {
 import { normalizeDesktopWsUrl, resolveDesktopWsUrlFromEnv } from "./desktopWsBridge";
 import { DESKTOP_IPC_CHANNELS } from "./ipcChannels";
 import {
-  parseQuitConfirmationReference,
   parseQuitConfirmationRequest,
   parseQuitConfirmationResponse,
 } from "./runningChatsQuitGuard";
@@ -288,13 +287,13 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.send(IPC.quitConfirmationResponse, parsed);
   },
   revealQuitConfirmation: (requestId) => {
-    const parsed = parseQuitConfirmationReference({ requestId });
+    const parsed = parseQuitConfirmationRequest({ requestId });
     if (!parsed) return;
     ipcRenderer.send(IPC.quitConfirmationReveal, parsed);
   },
   onQuitConfirmationRepeat: (listener) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
-      const reference = parseQuitConfirmationReference(payload);
+      const reference = parseQuitConfirmationRequest(payload);
       if (reference) listener(reference);
     };
 
@@ -305,7 +304,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   onQuitConfirmationWithdrawn: (listener) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
-      const withdrawal = parseQuitConfirmationReference(payload);
+      const withdrawal = parseQuitConfirmationRequest(payload);
       if (withdrawal) listener(withdrawal);
     };
 
