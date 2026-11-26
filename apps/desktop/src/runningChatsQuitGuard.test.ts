@@ -241,4 +241,71 @@ describe("running chats quit guard", () => {
 
     await expect(decision).resolves.toBe(true);
   });
+
+  it("reports only the question it is currently waiting on", async () => {
+    const guard = makeRunningChatsQuitGuard(() => "q1");
+    const decision = guard.askRenderer({ send: vi.fn(), isRendererAvailable: () => true });
+
+    expect(guard.isPendingRequest("q1")).toBe(true);
+    expect(guard.isPendingRequest("q2")).toBe(false);
+
+    guard.receiveResponse({ requestId: "q1", phase: "decision", allow: false });
+    await expect(decision).resolves.toBe(false);
+    expect(guard.isPendingRequest("q1")).toBe(false);
+  });
+
+  it("asks the page to answer a repeated quit", async () => {
+    const guard = makeRunningChatsQuitGuard(() => "q1");
+    const decision = guard.askRenderer({ send: vi.fn(), isRendererAvailable: () => true });
+    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 1, chats: [] });
+
+    const notify = vi.fn();
+    expect(guard.repeatQuit(notify)).toBe(true);
+    expect(notify).toHaveBeenCalledWith("q1");
+
+    guard.receiveResponse({ requestId: "q1", phase: "decision", allow: true });
+    await expect(decision).resolves.toBe(true);
+  });
+
+  it("ignores a repeated quit until the page has shown the question", async () => {
+    const guard = makeRunningChatsQuitGuard(() => "q1");
+    const decision = guard.askRenderer({ send: vi.fn(), isRendererAvailable: () => true });
+
+    expect(guard.repeatQuit(vi.fn())).toBe(false);
+    guard.cancelPending();
+    await expect(decision).resolves.toBe(false);
+  });
+
+  it("forces a repeated quit when the page never answers it", async () => {
+    vi.useFakeTimers();
+    const guard = makeRunningChatsQuitGuard(() => "q1");
+    const decision = guard.askRenderer({
+      send: vi.fn(),
+      isRendererAvailable: () => true,
+      repeatTimeoutMs: 20,
+    });
+    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 1, chats: [] });
+
+    expect(guard.repeatQuit(vi.fn())).toBe(true);
+    await vi.advanceTimersByTimeAsync(50);
+
+    await expect(decision).resolves.toBe(true);
+    expect(guard.hasAllowedQuit()).toBe(true);
+  });
+
+  it("tells the page to take down a question the app stopped waiting on", async () => {
+    const guard = makeRunningChatsQuitGuard(() => "q1");
+    const withdraw = vi.fn();
+    const decision = guard.askRenderer({
+      send: vi.fn(),
+      isRendererAvailable: () => true,
+      withdraw,
+    });
+    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 1, chats: [] });
+
+    guard.cancelPending();
+
+    await expect(decision).resolves.toBe(false);
+    expect(withdraw).toHaveBeenCalledWith("q1");
+  });
 });

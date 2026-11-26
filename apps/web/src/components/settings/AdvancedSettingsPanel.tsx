@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 
+import { useAppSettings } from "~/appSettings";
 import { logoutCurrentBrowserSession } from "~/authLogout";
 import { useFeatureTourStore } from "~/featureTour/store";
 import { APP_VERSION } from "~/branding";
@@ -17,6 +18,7 @@ import { resolveAndPersistPreferredEditor } from "~/editorPreferences";
 import { DisclosureChevron } from "~/components/ui/DisclosureChevron";
 import { DisclosureRegion } from "~/components/ui/DisclosureRegion";
 import { Button } from "~/components/ui/button";
+import { Switch } from "~/components/ui/switch";
 import { toastManager } from "~/components/ui/toast";
 import { ensureNativeApi, readNativeApi } from "~/nativeApi";
 import { serverAuthSessionQueryOptions, serverConfigQueryOptions } from "~/lib/serverReactQuery";
@@ -154,6 +156,33 @@ export function AboutSettingsSection(props: { onOpenReleaseHistory: () => void }
   );
 }
 
+/** Whether an idle desktop quit asks first. Hidden in a browser, which has no quit to ask about. */
+function DesktopQuitSettingsSection() {
+  const { t } = useTranslation();
+  const { settings, updateSettings } = useAppSettings();
+
+  if (!window.desktopBridge) return null;
+
+  return (
+    <SettingsSection title="settings:advanced_preferences">
+      <SettingsRow
+        id="setting-ask-before-quitting"
+        title="settings:quit_askBeforeQuitting"
+        description="settings:quit_askBeforeQuittingDescription"
+        control={
+          <Switch
+            aria-label={t("settings:quit_askBeforeQuitting")}
+            checked={settings.askBeforeQuitting}
+            onCheckedChange={(checked) => {
+              updateSettings({ askBeforeQuitting: checked === true });
+            }}
+          />
+        }
+      />
+    </SettingsSection>
+  );
+}
+
 export function AdvancedSettingsPanel(props: { active: boolean; resetEpoch: number }) {
   const { t } = useTranslation();
 
@@ -237,6 +266,7 @@ export function AdvancedSettingsPanel(props: { active: boolean; resetEpoch: numb
 
   return (
     <div className="space-y-6">
+      <DesktopQuitSettingsSection />
       {authSessionQuery.data?.authenticated ? (
         <SettingsSection title="settings:session">
           <SettingsRow

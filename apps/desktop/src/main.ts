@@ -69,6 +69,7 @@ import type {
   BrowserWindowConstructorOptions,
   FileFilter,
   IpcMainEvent,
+  IpcMainInvokeEvent,
   MenuItemConstructorOptions,
   MessageBoxOptions,
 } from "electron";
@@ -136,7 +137,7 @@ import { DesktopBetaChannel, readBetaImportResult, resolveBetaHomeDir } from "./
 import type { ExpectedTeamId } from "./betaInstaller";
 import { BetaDiagnostics, type BetaDiagnosticsEventName } from "./betaDiagnostics";
 import { attachBetaRendererDiagnostics } from "./betaRendererDiagnostics";
-import { guardDesktopWindowClose, showDesktopConfirmDialog } from "./confirmDialog";
+import { showDesktopConfirmDialog } from "./confirmDialog";
 import {
   desktopAppIconResourceName,
   isDesktopAppIcon,
@@ -171,10 +172,12 @@ import {
 } from "./desktopQuitIntent";
 import {
   makeRunningChatsQuitGuard,
+  parseQuitConfirmationReference,
   quitConfirmationPresentationForPlatform,
   shouldPromptForRunningChatsBeforeQuit,
 } from "./runningChatsQuitGuard";
 import { installShutdownSignalHandlers } from "./shutdownSignals";
+import { shouldHideMainWindowOnClose } from "./windowClosePolicy";
 import {
   hasVerifiedDesktopMigrationRestore,
   hasPendingDesktopMigrationRecovery,
@@ -631,7 +634,6 @@ let updaterWindowToRestore: BrowserWindow | null = null;
 const updateInstallPreparation = makeUpdateInstallPreparationCoordinator();
 const deferredDesktopQuitIntent = makeDeferredDesktopQuitIntentCoordinator();
 const runningChatsQuitGuard = makeRunningChatsQuitGuard();
-let nativeQuitConfirmationPromise: Promise<boolean> | null = null;
 let desktopShutdownPromise: Promise<void> | null = null;
 let desktopStartupBlockedForDatabaseRestore = false;
 const migrationConsentHandoff = new MigrationConsentHandoff();
@@ -5263,6 +5265,28 @@ function isMainRendererAvailable(): boolean {
   );
 }
 
+/** Only the main window's own top frame may drive quit IPC. */
+function isMainRendererIpc(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  return (
+    event.sender === mainWindow?.webContents &&
+    event.senderFrame !== null &&
+    event.senderFrame === event.sender.mainFrame
+  );
+}
+
+/** Brings a hidden or minimized window up for a quit question the page is showing. */
+function revealMainWindowForQuitQuestion(): void {
+  const window = mainWindow;
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
+  if (process.platform === "darwin") {
+    app.show();
+    app.focus({ steal: true });
+  }
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
 async function confirmRunningChatsThenQuit(reason: string): Promise<void> {
   if (
     !shouldPromptForRunningChatsBeforeQuit(reason) ||
@@ -5277,38 +5301,32 @@ async function confirmRunningChatsThenQuit(reason: string): Promise<void> {
 
   const window = mainWindow;
   if (!isMainRendererAvailable()) {
-    nativeQuitConfirmationPromise ??= showDesktopConfirmDialog(
-      t("desktop:quit4", { value0: APP_DISPLAY_NAME }),
-      null,
-    )
-      .catch((error) => {
-        console.warn("[desktop] Failed to confirm app quit", error);
-        return false;
-      })
-      .finally(() => {
-        nativeQuitConfirmationPromise = null;
-      });
-    if (await nativeQuitConfirmationPromise) requestGracefulAppQuit(reason);
+    // There is no page to ask, and the app does not fall back to a native
+    // alert: a quit nobody can see is not worth delaying.
+    writeDesktopLogHeader(`${reason} quitting without the quit question (no renderer)`);
+    requestGracefulAppQuit(reason);
     return;
   }
   const presentation = quitConfirmationPresentationForPlatform();
   const allowed = await runningChatsQuitGuard.askRenderer({
+    // The page brings the window up itself, and only when it will show the
+    // question, so a quit that never asks never flashes the window.
     send: (request) => {
       if (!isMainRendererAvailable() || !window) {
         throw new Error("Renderer unavailable.");
       }
-      if (window.isMinimized()) {
-        window.restore();
-      }
-      window.show();
-      window.focus();
       window.webContents.send(IPC.quitConfirmationRequest, request);
     },
     isRendererAvailable: isMainRendererAvailable,
     presentation,
+    withdraw: (requestId) => {
+      if (isMainRendererAvailable() && mainWindow) {
+        mainWindow.webContents.send(IPC.quitConfirmationWithdrawn, { requestId });
+      }
+    },
   });
   if (!allowed) {
-    writeDesktopLogHeader(`${reason} stayed because chats are still running`);
+    writeDesktopLogHeader(`${reason} stayed because the quit question was not confirmed`);
     return;
   }
   requestGracefulAppQuit(reason);
@@ -5472,8 +5490,17 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.removeAllListeners(IPC.quitConfirmationResponse);
-  ipcMain.on(IPC.quitConfirmationResponse, (_event, payload: unknown) => {
+  ipcMain.on(IPC.quitConfirmationResponse, (event, payload: unknown) => {
+    if (!isMainRendererIpc(event)) return;
     runningChatsQuitGuard.receiveResponse(payload);
+  });
+
+  ipcMain.removeAllListeners(IPC.quitConfirmationReveal);
+  ipcMain.on(IPC.quitConfirmationReveal, (event, payload: unknown) => {
+    if (!isMainRendererIpc(event)) return;
+    const reference = parseQuitConfirmationReference(payload);
+    if (!reference || !runningChatsQuitGuard.isPendingRequest(reference.requestId)) return;
+    revealMainWindowForQuitQuestion();
   });
 
   ipcMain.removeHandler(IPC.setMenuShortcuts);
@@ -6214,17 +6241,6 @@ function createWindow(): BrowserWindow {
   window.on("unmaximize", () => emitDesktopWindowState(window));
   window.on("enter-full-screen", () => emitDesktopWindowState(window));
   window.on("leave-full-screen", () => emitDesktopWindowState(window));
-  if (process.platform === "darwin") {
-    guardDesktopWindowClose(
-      window,
-      () => t("desktop:closeTheWindow", { app: APP_DISPLAY_NAME }),
-      () =>
-        !isQuitting &&
-        !desktopShutdownComplete &&
-        !isUpdaterQuitAndInstallInFlight &&
-        !isUpdaterInstallPreparing,
-    );
-  }
   window.on("close", (event) => {
     try {
       writeDesktopWindowState(DESKTOP_WINDOW_STATE_PATH, {
@@ -6234,6 +6250,24 @@ function createWindow(): BrowserWindow {
       });
     } catch (error) {
       console.warn(`[desktop] Failed to persist window state: ${formatErrorMessage(error)}`);
+    }
+
+    // On macOS closing hides: the app, its renderer and its running chats stay
+    // active, and the Dock icon brings the window back. Closing the window is
+    // not a quit, so an open quit question stops waiting for an answer.
+    if (
+      shouldHideMainWindowOnClose({
+        platform: process.platform,
+        quitting: isQuitting,
+        shutdownComplete: desktopShutdownComplete,
+        updaterHandoffActive: isUpdaterQuitAndInstallInFlight,
+        updaterInstallPreparing: isUpdaterInstallPreparing,
+      })
+    ) {
+      event.preventDefault();
+      runningChatsQuitGuard.cancelPending();
+      window.hide();
+      return;
     }
 
     if (
@@ -6702,6 +6736,23 @@ app.on("before-quit", (event) => {
     // Keep user/system quits from preempting the pending updater install with a plain app.quit().
     deferDesktopQuitUntilUpdaterSettles("before-quit");
     event.preventDefault();
+    return;
+  }
+
+  // Quit asked again while its question is open confirms it, so a second ⌘Q
+  // quits through the same interrupt and resume path as the Quit button.
+  if (runningChatsQuitGuard.hasPendingAsk()) {
+    event.preventDefault();
+    const accepted = runningChatsQuitGuard.repeatQuit((requestId) => {
+      if (isMainRendererAvailable() && mainWindow) {
+        mainWindow.webContents.send(IPC.quitConfirmationRepeat, { requestId });
+      }
+    });
+    writeDesktopLogHeader(
+      accepted
+        ? "repeated quit asked the page to confirm"
+        : "repeated quit ignored until the question is shown",
+    );
     return;
   }
 

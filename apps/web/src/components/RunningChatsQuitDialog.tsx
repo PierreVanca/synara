@@ -110,6 +110,7 @@ function RunningChatsQuitDialogContent({
   const { settings, updateSettings } = useAppSettings();
   const resume = settings.resumeChatsAfterQuit;
   const resumeCheckboxId = useId();
+  const quietQuitCheckboxId = useId();
 
   return (
     <>
@@ -157,7 +158,25 @@ function RunningChatsQuitDialogContent({
             />
             <span className="truncate">{copy.resumeLabel}</span>
           </label>
-        ) : null}
+        ) : (
+          <label
+            htmlFor={quietQuitCheckboxId}
+            className={cn(
+              uiFont,
+              "flex min-w-0 cursor-pointer select-none items-center gap-2 px-1 text-ui font-normal leading-[18px] text-muted-foreground",
+            )}
+          >
+            <Checkbox
+              id={quietQuitCheckboxId}
+              checked={!settings.askBeforeQuitting}
+              disabled={quitting}
+              onCheckedChange={(checked) => {
+                updateSettings({ askBeforeQuitting: checked !== true });
+              }}
+            />
+            <span className="truncate">{t("workspace:quit_quietLabel")}</span>
+          </label>
+        )}
         <div className="ml-auto flex items-center gap-2">
           <AlertDialogClose
             autoFocus={chats.length === 0}

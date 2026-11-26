@@ -1,11 +1,13 @@
 // FILE: RunningChatsQuitCoordinator.tsx
-// Purpose: Answers Electron quit requests with the running-chats confirmation.
+// Purpose: Answers Electron quit requests with the running-chats confirmation, and
+//          quits straight away when nothing is running and the question is off.
 // Layer: Root web coordinator
 // Depends on: Desktop bridge quit IPC, the orchestration store, and the quit-resume RPC.
 
 import { ThreadId } from "@synara/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useAppSettings } from "~/appSettings";
 import { APP_DISPLAY_NAME } from "~/branding";
 import {
   listRunningChatsFromDesktopStore,
@@ -20,38 +22,54 @@ import { useStore } from "~/store";
 import { RunningChatsQuitDialog, type RunningChatsQuitDecision } from "./RunningChatsQuitDialog";
 
 export function RunningChatsQuitCoordinator() {
+  const { settings } = useAppSettings();
+  const settingsRef = useRef(settings);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
   const [chats, setChats] = useState<ReadonlyArray<RunningChatQuitSummary> | null>(null);
   // True while the resume record is being written: the dialog stays up (inert) so the
   // user does not see a bare window for the bounded wait before the desktop hides it.
   const [quitting, setQuitting] = useState(false);
   const pendingRequestIdRef = useRef<string | null>(null);
+  const settlingRequestIdRef = useRef<string | null>(null);
+  const chatsRef = useRef<ReadonlyArray<RunningChatQuitSummary> | null>(null);
+  const settleRef = useRef<(decision: RunningChatsQuitDecision | null) => void>(() => {});
+
+  const clearQuestion = useCallback(() => {
+    pendingRequestIdRef.current = null;
+    settlingRequestIdRef.current = null;
+    chatsRef.current = null;
+    setChats(null);
+    setQuitting(false);
+  }, []);
 
   const settle = useCallback(
-    (decision: RunningChatsQuitDecision | null) => {
+    async (decision: RunningChatsQuitDecision | null) => {
       const requestId = pendingRequestIdRef.current;
-      if (!requestId) {
+      if (!requestId || settlingRequestIdRef.current === requestId) {
         return;
       }
-      const allow = decision != null;
-      const chatsToStop = allow ? chats : null;
-      pendingRequestIdRef.current = null;
-      if (!decision?.resume) {
-        setChats(null);
-      }
+      settlingRequestIdRef.current = requestId;
 
-      const reply = (allowQuit: boolean) => {
+      const reply = (allow: boolean) => {
         window.desktopBridge?.replyQuitConfirmation({
           requestId,
           phase: "decision",
-          allow: allowQuit,
+          allow,
         });
       };
 
-      if (!allow || chatsToStop == null || chatsToStop.length === 0) {
-        reply(allow);
+      const chatsToStop = chatsRef.current;
+      if (!decision || !chatsToStop || chatsToStop.length === 0) {
+        clearQuestion();
+        reply(decision != null);
         return;
       }
 
+      setQuitting(true);
       const stopped = stopRunningChatsForQuit({
         chats: chatsToStop,
         dispatchInterrupt: (threadId) => {
@@ -85,22 +103,25 @@ export function RunningChatsQuitCoordinator() {
       });
 
       if (decision.resume) {
-        // The resume record must be durable before the desktop is allowed to stop the
-        // backend; the wait is bounded so quit stays snappy even if the server is slow.
-        setQuitting(true);
-        void stopped.finally(() => {
-          reply(true);
-          setQuitting(false);
-          setChats(null);
-        });
-        return;
+        // The resume record must be durable before the desktop stops the backend;
+        // the wait is bounded so quit stays snappy even if the server is slow.
+        await stopped;
+      } else {
+        // Interrupt in the background so the window can close immediately.
+        void stopped;
       }
-      // Interrupt in the background so the window can close immediately.
-      void stopped;
+
+      clearQuestion();
       reply(true);
     },
-    [chats],
+    [clearQuestion],
   );
+
+  useEffect(() => {
+    settleRef.current = (decision) => {
+      void settle(decision);
+    };
+  }, [settle]);
 
   useEffect(() => {
     const subscribe = window.desktopBridge?.onQuitConfirmationRequest;
@@ -110,24 +131,64 @@ export function RunningChatsQuitCoordinator() {
     }
 
     return subscribe((request) => {
-      const running = listRunningChatsFromDesktopStore(useStore.getState());
-      reply({
-        requestId: request.requestId,
-        phase: "ready",
-        runningCount: running.length,
-        chats: running,
-      });
+      const state = useStore.getState();
+      const running = listRunningChatsFromDesktopStore(state);
       pendingRequestIdRef.current = request.requestId;
-      setChats(running);
+      settlingRequestIdRef.current = null;
+
+      const showQuestion = () => {
+        if (pendingRequestIdRef.current !== request.requestId) return;
+        chatsRef.current = running;
+        reply({
+          requestId: request.requestId,
+          phase: "ready",
+          runningCount: running.length,
+          chats: running,
+        });
+        window.desktopBridge?.revealQuitConfirmation?.(request.requestId);
+        setChats(running);
+      };
+
+      // The question appears when work is in flight, and otherwise only when the
+      // user asked to be asked. An unhydrated store cannot prove nothing is
+      // running, so it asks.
+      if (running.length > 0 || !state.threadsHydrated || settingsRef.current.askBeforeQuitting) {
+        showQuestion();
+        return;
+      }
+      pendingRequestIdRef.current = null;
+      reply({ requestId: request.requestId, phase: "decision", allow: true });
     });
   }, []);
+
+  // A repeated ⌘Q confirms the same open question, so the resume choice and the
+  // interrupt run exactly as if the user had pressed Quit.
+  useEffect(() => {
+    const subscribe = window.desktopBridge?.onQuitConfirmationRepeat;
+    if (typeof subscribe !== "function") return;
+    return subscribe((reference) => {
+      if (pendingRequestIdRef.current !== reference.requestId) return;
+      settleRef.current({ resume: settingsRef.current.resumeChatsAfterQuit });
+    });
+  }, []);
+
+  // The app withdrew a question it stopped waiting on, such as one left open
+  // when the window closes. Take it down without quitting.
+  useEffect(() => {
+    const subscribe = window.desktopBridge?.onQuitConfirmationWithdrawn;
+    if (typeof subscribe !== "function") return;
+    return subscribe((withdrawal) => {
+      if (pendingRequestIdRef.current !== withdrawal.requestId) return;
+      clearQuestion();
+    });
+  }, [clearQuestion]);
 
   return (
     <RunningChatsQuitDialog
       chats={chats}
       quitting={quitting}
-      onStay={() => settle(null)}
-      onQuit={settle}
+      onStay={() => void settle(null)}
+      onQuit={(decision) => void settle(decision)}
     />
   );
 }

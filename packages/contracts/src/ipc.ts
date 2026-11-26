@@ -843,6 +843,14 @@ export type DesktopQuitConfirmationResponse =
       readonly allow: boolean;
     };
 
+/** A reference to one open quit question. */
+export interface DesktopQuitConfirmationReference {
+  readonly requestId: string;
+}
+
+/** Main → renderer: a quit question the app stopped waiting on, so the page takes it down. */
+export type DesktopQuitConfirmationWithdrawal = DesktopQuitConfirmationReference;
+
 /** Windows/Linux frameless title bar preference vs the live BrowserWindow frame. */
 export interface DesktopCustomTitleBarState {
   supported: boolean;
@@ -1168,6 +1176,20 @@ export interface DesktopBridge {
     listener: (request: DesktopQuitConfirmationRequest) => void,
   ) => () => void;
   replyQuitConfirmation: (response: DesktopQuitConfirmationResponse) => void;
+  /**
+   * Brings the window up for the named quit question. The page calls this only
+   * when it is about to show the question, so a quit that never asks never
+   * flashes the window.
+   */
+  revealQuitConfirmation: (requestId: string) => void;
+  /** Calls `listener` when a repeated quit asks the page to answer its open question. */
+  onQuitConfirmationRepeat: (
+    listener: (reference: DesktopQuitConfirmationReference) => void,
+  ) => () => void;
+  /** Calls `listener` when the app withdrew a quit question it stopped waiting on. */
+  onQuitConfirmationWithdrawn: (
+    listener: (withdrawal: DesktopQuitConfirmationWithdrawal) => void,
+  ) => () => void;
   /** Current `webContents` page zoom (1 = 100%). Used to keep macOS traffic-light gutter aligned. */
   getZoomFactor: () => number;
   onZoomFactorChange: (listener: (zoomFactor: number) => void) => () => void;
