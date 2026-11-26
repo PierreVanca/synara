@@ -173,7 +173,6 @@ import {
 import {
   makeRunningChatsQuitGuard,
   parseQuitConfirmationReference,
-  quitConfirmationPresentationForPlatform,
   shouldPromptForRunningChatsBeforeQuit,
 } from "./runningChatsQuitGuard";
 import { installShutdownSignalHandlers } from "./shutdownSignals";
@@ -5274,6 +5273,24 @@ function isMainRendererIpc(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
   );
 }
 
+/**
+ * Hides the main window for a close. A window that owns a macOS fullscreen Space
+ * must leave it first: orderOut under the Space leaves it black and unreachable.
+ */
+function hideMainWindowForClose(window: BrowserWindow): void {
+  if (window.isFullScreen()) {
+    window.once("leave-full-screen", () => {
+      if (!window.isDestroyed()) window.hide();
+    });
+    window.setFullScreen(false);
+    return;
+  }
+  if (window.isSimpleFullScreen()) {
+    window.setSimpleFullScreen(false);
+  }
+  window.hide();
+}
+
 /** Brings a hidden or minimized window up for a quit question the page is showing. */
 function revealMainWindowForQuitQuestion(): void {
   const window = mainWindow;
@@ -5307,7 +5324,6 @@ async function confirmRunningChatsThenQuit(reason: string): Promise<void> {
     requestGracefulAppQuit(reason);
     return;
   }
-  const presentation = quitConfirmationPresentationForPlatform();
   const allowed = await runningChatsQuitGuard.askRenderer({
     // The page brings the window up itself, and only when it will show the
     // question, so a quit that never asks never flashes the window.
@@ -5318,7 +5334,6 @@ async function confirmRunningChatsThenQuit(reason: string): Promise<void> {
       window.webContents.send(IPC.quitConfirmationRequest, request);
     },
     isRendererAvailable: isMainRendererAvailable,
-    presentation,
     withdraw: (requestId) => {
       if (isMainRendererAvailable() && mainWindow) {
         mainWindow.webContents.send(IPC.quitConfirmationWithdrawn, { requestId });
@@ -6266,7 +6281,7 @@ function createWindow(): BrowserWindow {
     ) {
       event.preventDefault();
       runningChatsQuitGuard.cancelPending();
-      window.hide();
+      hideMainWindowForClose(window);
       return;
     }
 

@@ -138,6 +138,23 @@ function RunningChatsQuitDialogContent({
             ))}
           </ul>
         ) : null}
+        <label
+          htmlFor={quietQuitCheckboxId}
+          className={cn(
+            uiFont,
+            "mt-3 flex cursor-pointer select-none items-center gap-2 text-ui font-normal leading-[18px] text-muted-foreground",
+          )}
+        >
+          <Checkbox
+            id={quietQuitCheckboxId}
+            checked={!settings.askBeforeQuitting}
+            disabled={quitting}
+            onCheckedChange={(checked) => {
+              updateSettings({ askBeforeQuitting: checked !== true });
+            }}
+          />
+          <span className="truncate">{t("workspace:quit_quietLabel")}</span>
+        </label>
       </div>
       <div className={FOOTER_CLASS}>
         {chats.length > 0 ? (
@@ -158,28 +175,9 @@ function RunningChatsQuitDialogContent({
             />
             <span className="truncate">{copy.resumeLabel}</span>
           </label>
-        ) : (
-          <label
-            htmlFor={quietQuitCheckboxId}
-            className={cn(
-              uiFont,
-              "flex min-w-0 cursor-pointer select-none items-center gap-2 px-1 text-ui font-normal leading-[18px] text-muted-foreground",
-            )}
-          >
-            <Checkbox
-              id={quietQuitCheckboxId}
-              checked={!settings.askBeforeQuitting}
-              disabled={quitting}
-              onCheckedChange={(checked) => {
-                updateSettings({ askBeforeQuitting: checked !== true });
-              }}
-            />
-            <span className="truncate">{t("workspace:quit_quietLabel")}</span>
-          </label>
-        )}
+        ) : null}
         <div className="ml-auto flex items-center gap-2">
           <AlertDialogClose
-            autoFocus={chats.length === 0}
             disabled={quitting}
             render={<Button variant="ghost" size="sm" className={cn(uiFont, "gap-1.5")} />}
           >
@@ -187,7 +185,7 @@ function RunningChatsQuitDialogContent({
             <span className={KEY_HINT_CLASS}>{t("common:esc")}</span>
           </AlertDialogClose>
           <Button
-            autoFocus={chats.length > 0}
+            autoFocus
             variant="default"
             size="sm"
             className={cn(uiFont, "gap-1.5")}
@@ -195,11 +193,9 @@ function RunningChatsQuitDialogContent({
             onClick={() => onQuit({ resume: chats.length > 0 && resume })}
           >
             {copy.quitLabel}
-            {chats.length > 0 ? (
-              <span aria-hidden className={KEY_HINT_CLASS}>
-                ↵
-              </span>
-            ) : null}
+            <span aria-hidden className={KEY_HINT_CLASS}>
+              ↵
+            </span>
           </Button>
         </div>
       </div>

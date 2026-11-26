@@ -4,8 +4,6 @@
 // Depends on: Quit confirmation IPC payloads from the renderer.
 
 import type {
-  DesktopQuitConfirmationChat,
-  DesktopQuitConfirmationPresentation,
   DesktopQuitConfirmationReference,
   DesktopQuitConfirmationRequest,
   DesktopQuitConfirmationResponse,
@@ -14,17 +12,13 @@ import type {
 const DEFAULT_READY_TIMEOUT_MS = 3000;
 /**
  * How long a repeated ⌘Q waits for the page to answer its open question. The
- * page's own resume write is bounded below this; unanswered means the page
- * cannot finish, so the repeat quits anyway.
+ * page's own resume write is bounded at 1.5s, so this leaves it room to finish
+ * before the repeat quits anyway.
  */
-const DEFAULT_REPEAT_TIMEOUT_MS = 2000;
+const DEFAULT_REPEAT_TIMEOUT_MS = 3000;
 
 export function shouldPromptForRunningChatsBeforeQuit(reason: string): boolean {
   return reason === "window-close" || reason === "before-quit";
-}
-
-export function quitConfirmationPresentationForPlatform(): DesktopQuitConfirmationPresentation {
-  return "in-app";
 }
 
 export function parseQuitConfirmationRequest(
@@ -37,33 +31,7 @@ export function parseQuitConfirmationRequest(
   if (typeof requestId !== "string" || requestId.trim().length === 0) {
     return null;
   }
-  const presentationRaw = (payload as { readonly presentation?: unknown }).presentation;
-  return {
-    requestId,
-    presentation: presentationRaw === "native" ? "native" : "in-app",
-  };
-}
-
-function parseQuitConfirmationChats(value: unknown): DesktopQuitConfirmationChat[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  const chats: DesktopQuitConfirmationChat[] = [];
-  for (const item of value) {
-    if (item == null || typeof item !== "object") {
-      continue;
-    }
-    const id = (item as { readonly id?: unknown }).id;
-    const title = (item as { readonly title?: unknown }).title;
-    if (typeof id !== "string" || id.trim().length === 0) {
-      continue;
-    }
-    chats.push({
-      id,
-      title: typeof title === "string" ? title : "",
-    });
-  }
-  return chats;
+  return { requestId };
 }
 
 export function parseQuitConfirmationResponse(
@@ -75,23 +43,13 @@ export function parseQuitConfirmationResponse(
   const record = payload as {
     readonly requestId?: unknown;
     readonly phase?: unknown;
-    readonly runningCount?: unknown;
-    readonly chats?: unknown;
     readonly allow?: unknown;
   };
   if (typeof record.requestId !== "string" || record.requestId.trim().length === 0) {
     return null;
   }
   if (record.phase === "ready") {
-    if (typeof record.runningCount !== "number" || !Number.isFinite(record.runningCount)) {
-      return null;
-    }
-    return {
-      requestId: record.requestId,
-      phase: "ready",
-      runningCount: record.runningCount,
-      chats: parseQuitConfirmationChats(record.chats),
-    };
+    return { requestId: record.requestId, phase: "ready" };
   }
   if (record.phase === "decision" && typeof record.allow === "boolean") {
     return {
@@ -130,9 +88,10 @@ export interface RunningChatsQuitGuard {
    */
   readonly allowPending: () => void;
   /**
-   * A repeated quit asks the page to answer the question it is showing, so the
-   * same interrupt and resume path runs as when the user presses Quit. False
-   * when there is no shown question to answer yet.
+   * A repeated quit confirms the question the page is showing, so the same
+   * interrupt and resume path runs as when the user presses Quit. A repeat that
+   * arrives before the page has acknowledged is armed too: the page still gets
+   * to answer, and the repeat quits anyway if it never does.
    */
   readonly repeatQuit: (notify: (requestId: string) => void) => boolean;
   readonly receiveResponse: (payload: unknown) => void;
@@ -141,24 +100,20 @@ export interface RunningChatsQuitGuard {
     readonly isRendererAvailable: () => boolean;
     readonly readyTimeoutMs?: number;
     readonly repeatTimeoutMs?: number;
-    readonly presentation?: DesktopQuitConfirmationPresentation;
     /** Tells the page that a question it may still be showing is no longer open. */
     readonly withdraw?: (requestId: string) => void;
-    readonly presentNativeConfirmation?: (
-      chats: ReadonlyArray<DesktopQuitConfirmationChat>,
-    ) => boolean | Promise<boolean>;
   }) => Promise<boolean>;
 }
 
 interface PendingQuitConfirmation {
   readonly requestId: string;
-  readonly presentation: DesktopQuitConfirmationPresentation;
-  readonly presentNativeConfirmation:
-    | ((chats: ReadonlyArray<DesktopQuitConfirmationChat>) => boolean | Promise<boolean>)
-    | undefined;
   readonly withdraw: ((requestId: string) => void) | undefined;
   readonly repeatTimeoutMs: number;
   waitingForDecision: boolean;
+  /** The page has been asked to answer a repeat that arrived before it acked. */
+  repeatArmed: boolean;
+  /** How to ask the page to answer that repeat once it acks. */
+  notifyRepeat: ((requestId: string) => void) | null;
   readyTimer: ReturnType<typeof setTimeout> | null;
   repeatTimer: ReturnType<typeof setTimeout> | null;
   readonly resolve: (allow: boolean) => void;
@@ -199,30 +154,17 @@ export function makeRunningChatsQuitGuard(
     current?.resolve(allow);
   };
 
-  const presentNativeSheet = (
-    current: PendingQuitConfirmation,
-    chats: ReadonlyArray<DesktopQuitConfirmationChat>,
-  ): void => {
-    const presenter = current.presentNativeConfirmation;
-    if (!presenter) {
-      finish(true);
-      return;
+  const armRepeat = (current: PendingQuitConfirmation): void => {
+    if (current.repeatTimer) {
+      clearTimeout(current.repeatTimer);
     }
-    const requestId = current.requestId;
-    void Promise.resolve()
-      .then(() => presenter(chats))
-      .then(
-        (allow) => {
-          if (pending?.requestId === requestId) {
-            finish(allow);
-          }
-        },
-        () => {
-          if (pending?.requestId === requestId) {
-            finish(true);
-          }
-        },
-      );
+    // A page that cannot answer a repeated quit must not keep the app alive:
+    // the user asked twice.
+    current.repeatTimer = setTimeout(() => {
+      if (pending?.requestId === current.requestId) {
+        finish(true);
+      }
+    }, current.repeatTimeoutMs);
   };
 
   return {
@@ -240,19 +182,17 @@ export function makeRunningChatsQuitGuard(
     },
     repeatQuit(notify): boolean {
       const current = pending;
-      if (!current || !current.waitingForDecision) {
+      if (!current) {
         return false;
       }
-      if (current.repeatTimer) {
-        clearTimeout(current.repeatTimer);
+      armRepeat(current);
+      if (!current.waitingForDecision) {
+        // The page has not acked yet. Ask it as soon as it does, and let the
+        // repeat deadline above decide if it never does.
+        current.repeatArmed = true;
+        current.notifyRepeat = notify;
+        return true;
       }
-      // A page that cannot answer a repeated quit is not allowed to keep the
-      // app alive: the user asked twice.
-      current.repeatTimer = setTimeout(() => {
-        if (pending?.requestId === current.requestId) {
-          finish(true);
-        }
-      }, current.repeatTimeoutMs);
       try {
         notify(current.requestId);
       } catch {
@@ -273,13 +213,14 @@ export function makeRunningChatsQuitGuard(
         clearTimeout(pending.readyTimer);
         pending.readyTimer = null;
       }
-      if (response.runningCount <= 0 && pending.presentation === "native") {
-        finish(true);
-        return;
-      }
       pending.waitingForDecision = true;
-      if (pending.presentation === "native") {
-        presentNativeSheet(pending, response.chats);
+      if (pending.repeatArmed) {
+        pending.repeatArmed = false;
+        try {
+          pending.notifyRepeat?.(pending.requestId);
+        } catch {
+          finish(true);
+        }
       }
     },
     askRenderer(input): Promise<boolean> {
@@ -295,14 +236,13 @@ export function makeRunningChatsQuitGuard(
 
       inFlight = new Promise<boolean>((resolve) => {
         const requestId = createRequestId();
-        const presentation = input.presentation ?? "in-app";
         pending = {
           requestId,
-          presentation,
-          presentNativeConfirmation: input.presentNativeConfirmation,
           withdraw: input.withdraw,
           repeatTimeoutMs: input.repeatTimeoutMs ?? DEFAULT_REPEAT_TIMEOUT_MS,
           waitingForDecision: false,
+          repeatArmed: false,
+          notifyRepeat: null,
           readyTimer: setTimeout(() => {
             if (pending?.requestId === requestId && !pending.waitingForDecision) {
               finish(true);
@@ -315,7 +255,7 @@ export function makeRunningChatsQuitGuard(
           },
         };
         try {
-          input.send({ requestId, presentation });
+          input.send({ requestId });
         } catch {
           finish(true);
         }

@@ -111,6 +111,11 @@ export function RunningChatsQuitCoordinator() {
         void stopped;
       }
 
+      // A newer question may have replaced this one while the resume record was
+      // being written; leave it alone.
+      if (pendingRequestIdRef.current !== requestId) {
+        return;
+      }
       clearQuestion();
       reply(true);
     },
@@ -136,28 +141,21 @@ export function RunningChatsQuitCoordinator() {
       pendingRequestIdRef.current = request.requestId;
       settlingRequestIdRef.current = null;
 
-      const showQuestion = () => {
-        if (pendingRequestIdRef.current !== request.requestId) return;
-        chatsRef.current = running;
-        reply({
-          requestId: request.requestId,
-          phase: "ready",
-          runningCount: running.length,
-          chats: running,
-        });
-        window.desktopBridge?.revealQuitConfirmation?.(request.requestId);
-        setChats(running);
-      };
-
-      // The question appears when work is in flight, and otherwise only when the
-      // user asked to be asked. An unhydrated store cannot prove nothing is
+      // The question appears when work is in flight, and only while the person
+      // still wants to be asked. An unhydrated store cannot prove nothing is
       // running, so it asks.
-      if (running.length > 0 || !state.threadsHydrated || settingsRef.current.askBeforeQuitting) {
-        showQuestion();
+      const ask =
+        settingsRef.current.askBeforeQuitting && (running.length > 0 || !state.threadsHydrated);
+      if (!ask) {
+        pendingRequestIdRef.current = null;
+        reply({ requestId: request.requestId, phase: "decision", allow: true });
         return;
       }
-      pendingRequestIdRef.current = null;
-      reply({ requestId: request.requestId, phase: "decision", allow: true });
+
+      chatsRef.current = running;
+      reply({ requestId: request.requestId, phase: "ready" });
+      window.desktopBridge?.revealQuitConfirmation?.(request.requestId);
+      setChats(running);
     });
   }, []);
 

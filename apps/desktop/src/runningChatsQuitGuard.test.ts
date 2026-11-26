@@ -4,7 +4,6 @@ import {
   makeRunningChatsQuitGuard,
   parseQuitConfirmationRequest,
   parseQuitConfirmationResponse,
-  quitConfirmationPresentationForPlatform,
   shouldPromptForRunningChatsBeforeQuit,
 } from "./runningChatsQuitGuard";
 
@@ -21,44 +20,22 @@ describe("running chats quit guard", () => {
     expect(shouldPromptForRunningChatsBeforeQuit("custom-title-bar-relaunch")).toBe(false);
   });
 
-  it("uses the in-app dialog on every desktop platform", () => {
-    expect(quitConfirmationPresentationForPlatform()).toBe("in-app");
-  });
-
-  it("parses quit requests and defaults unknown presentation to in-app", () => {
+  it("parses quit requests", () => {
     expect(parseQuitConfirmationRequest(null)).toBeNull();
-    expect(parseQuitConfirmationRequest({ requestId: "q1", presentation: "native" })).toEqual({
-      requestId: "q1",
-      presentation: "native",
-    });
-    expect(parseQuitConfirmationRequest({ requestId: "q1" })).toEqual({
-      requestId: "q1",
-      presentation: "in-app",
-    });
+    expect(parseQuitConfirmationRequest({ requestId: " " })).toBeNull();
+    expect(parseQuitConfirmationRequest({ requestId: "q1" })).toEqual({ requestId: "q1" });
   });
 
-  it("rejects malformed renderer replies", () => {
+  it("rejects malformed renderer replies and parses the two phases", () => {
     expect(parseQuitConfirmationResponse(null)).toBeNull();
     expect(parseQuitConfirmationResponse({ phase: "decision", allow: true })).toBeNull();
-    expect(
-      parseQuitConfirmationResponse({ requestId: "q1", phase: "ready", runningCount: "2" }),
-    ).toBeNull();
-  });
-
-  it("parses ready replies with the running chat list", () => {
-    expect(
-      parseQuitConfirmationResponse({
-        requestId: "q1",
-        phase: "ready",
-        runningCount: 1,
-        chats: [{ id: "a", title: "Fix the tray" }, { id: 2 }],
-      }),
-    ).toEqual({
+    expect(parseQuitConfirmationResponse({ requestId: "q1", phase: "ready" })).toEqual({
       requestId: "q1",
       phase: "ready",
-      runningCount: 1,
-      chats: [{ id: "a", title: "Fix the tray" }],
     });
+    expect(parseQuitConfirmationResponse({ requestId: "q1", phase: "decision", allow: true })).toEqual(
+      { requestId: "q1", phase: "decision", allow: true },
+    );
   });
 
   it("allows quit immediately when the renderer is unavailable", async () => {
@@ -82,8 +59,8 @@ describe("running chats quit guard", () => {
       isRendererAvailable: () => true,
     });
 
-    expect(send).toHaveBeenCalledWith({ requestId: "q1", presentation: "in-app" });
-    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 0, chats: [] });
+    expect(send).toHaveBeenCalledWith({ requestId: "q1" });
+    guard.receiveResponse({ requestId: "q1", phase: "ready" });
     expect(guard.hasPendingAsk()).toBe(true);
     expect(guard.hasAllowedQuit()).toBe(false);
     guard.receiveResponse({ requestId: "q1", phase: "decision", allow: true });
@@ -97,7 +74,7 @@ describe("running chats quit guard", () => {
       send: vi.fn(),
       isRendererAvailable: () => true,
     });
-    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 2 });
+    guard.receiveResponse({ requestId: "q1", phase: "ready" });
     guard.receiveResponse({ requestId: "q1", phase: "decision", allow: false });
     await expect(first).resolves.toBe(false);
     expect(guard.hasAllowedQuit()).toBe(false);
@@ -149,7 +126,7 @@ describe("running chats quit guard", () => {
       isRendererAvailable: () => true,
       readyTimeoutMs: 50,
     });
-    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 1 });
+    guard.receiveResponse({ requestId: "q1", phase: "ready" });
 
     await vi.advanceTimersByTimeAsync(200);
     guard.receiveResponse({ requestId: "q1", phase: "decision", allow: false });
@@ -175,7 +152,7 @@ describe("running chats quit guard", () => {
 
     const send = vi.fn();
     const second = guard.askRenderer({ send, isRendererAvailable: () => true });
-    expect(send).toHaveBeenCalledWith({ requestId: "q2", presentation: "in-app" });
+    expect(send).toHaveBeenCalledWith({ requestId: "q2" });
     guard.receiveResponse({ requestId: "q2", phase: "decision", allow: true });
     await expect(second).resolves.toBe(true);
   });
@@ -187,59 +164,16 @@ describe("running chats quit guard", () => {
       send: vi.fn(),
       isRendererAvailable: () => true,
     });
-    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 1 });
+    guard.receiveResponse({ requestId: "q1", phase: "ready" });
 
     guard.cancelPending();
 
     await expect(first).resolves.toBe(false);
     const send = vi.fn();
     const second = guard.askRenderer({ send, isRendererAvailable: () => true });
-    expect(send).toHaveBeenCalledWith({ requestId: "q2", presentation: "in-app" });
+    expect(send).toHaveBeenCalledWith({ requestId: "q2" });
     guard.receiveResponse({ requestId: "q2", phase: "decision", allow: true });
     await expect(second).resolves.toBe(true);
-  });
-
-  it("shows the native sheet after the renderer reports running chats", async () => {
-    const guard = makeRunningChatsQuitGuard(() => "q1");
-    const presentNativeConfirmation = vi.fn(async () => false);
-    const decision = guard.askRenderer({
-      send: vi.fn(),
-      isRendererAvailable: () => true,
-      presentation: "native",
-      presentNativeConfirmation,
-    });
-
-    guard.receiveResponse({
-      requestId: "q1",
-      phase: "ready",
-      runningCount: 1,
-      chats: [{ id: "a", title: "Fix the tray" }],
-    });
-
-    await expect(decision).resolves.toBe(false);
-    expect(presentNativeConfirmation).toHaveBeenCalledWith([{ id: "a", title: "Fix the tray" }]);
-    expect(guard.hasAllowedQuit()).toBe(false);
-  });
-
-  it("fails open if the native sheet presenter throws", async () => {
-    const guard = makeRunningChatsQuitGuard(() => "q1");
-    const decision = guard.askRenderer({
-      send: vi.fn(),
-      isRendererAvailable: () => true,
-      presentation: "native",
-      presentNativeConfirmation: () => {
-        throw new Error("sheet failed");
-      },
-    });
-
-    guard.receiveResponse({
-      requestId: "q1",
-      phase: "ready",
-      runningCount: 1,
-      chats: [{ id: "a", title: "Fix the tray" }],
-    });
-
-    await expect(decision).resolves.toBe(true);
   });
 
   it("reports only the question it is currently waiting on", async () => {
@@ -257,7 +191,7 @@ describe("running chats quit guard", () => {
   it("asks the page to answer a repeated quit", async () => {
     const guard = makeRunningChatsQuitGuard(() => "q1");
     const decision = guard.askRenderer({ send: vi.fn(), isRendererAvailable: () => true });
-    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 1, chats: [] });
+    guard.receiveResponse({ requestId: "q1", phase: "ready" });
 
     const notify = vi.fn();
     expect(guard.repeatQuit(notify)).toBe(true);
@@ -267,13 +201,19 @@ describe("running chats quit guard", () => {
     await expect(decision).resolves.toBe(true);
   });
 
-  it("ignores a repeated quit until the page has shown the question", async () => {
+  it("arms a repeat that arrives before the page acknowledged it", async () => {
     const guard = makeRunningChatsQuitGuard(() => "q1");
     const decision = guard.askRenderer({ send: vi.fn(), isRendererAvailable: () => true });
+    const notify = vi.fn();
 
-    expect(guard.repeatQuit(vi.fn())).toBe(false);
-    guard.cancelPending();
-    await expect(decision).resolves.toBe(false);
+    expect(guard.repeatQuit(notify)).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
+
+    guard.receiveResponse({ requestId: "q1", phase: "ready" });
+    expect(notify).toHaveBeenCalledWith("q1");
+
+    guard.receiveResponse({ requestId: "q1", phase: "decision", allow: true });
+    await expect(decision).resolves.toBe(true);
   });
 
   it("forces a repeated quit when the page never answers it", async () => {
@@ -284,7 +224,7 @@ describe("running chats quit guard", () => {
       isRendererAvailable: () => true,
       repeatTimeoutMs: 20,
     });
-    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 1, chats: [] });
+    guard.receiveResponse({ requestId: "q1", phase: "ready" });
 
     expect(guard.repeatQuit(vi.fn())).toBe(true);
     await vi.advanceTimersByTimeAsync(50);
@@ -301,7 +241,7 @@ describe("running chats quit guard", () => {
       isRendererAvailable: () => true,
       withdraw,
     });
-    guard.receiveResponse({ requestId: "q1", phase: "ready", runningCount: 1, chats: [] });
+    guard.receiveResponse({ requestId: "q1", phase: "ready" });
 
     guard.cancelPending();
 

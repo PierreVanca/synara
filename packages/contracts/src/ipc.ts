@@ -814,28 +814,19 @@ export interface DesktopWindowState {
 }
 
 /** Main → renderer: ask whether quit should proceed while chats are running. */
-export type DesktopQuitConfirmationPresentation = "native" | "in-app";
-
 export interface DesktopQuitConfirmationRequest {
   readonly requestId: string;
-  readonly presentation: DesktopQuitConfirmationPresentation;
-}
-
-export interface DesktopQuitConfirmationChat {
-  readonly id: string;
-  readonly title: string;
 }
 
 /**
- * Renderer → main: first ack that the UI received the request, then the user's
- * Stay / Quit decision. `ready` with `runningCount === 0` is treated as allow.
+ * Renderer → main: first ack that the page is showing the question, then the
+ * user's Stay / Quit decision. The question itself is Synara's own dialog; there
+ * is no native presentation to choose between.
  */
 export type DesktopQuitConfirmationResponse =
   | {
       readonly requestId: string;
       readonly phase: "ready";
-      readonly runningCount: number;
-      readonly chats: ReadonlyArray<DesktopQuitConfirmationChat>;
     }
   | {
       readonly requestId: string;

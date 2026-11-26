@@ -1327,5 +1327,5 @@
   "signInFlow_unableToClose": "Unable to stop sign-in. Retry closing this window.",
   "signInFlow_unableToSend": "Unable to send that to the sign-in. Try again.",
   "quit_askBeforeQuitting": "Ask before quitting",
-  "quit_askBeforeQuittingDescription": "Ask before quitting when no chat is running. A running chat always asks, even when this is off."
+  "quit_askBeforeQuittingDescription": "Show the quit question while chats are running. When this is off, quitting never asks."
 }
